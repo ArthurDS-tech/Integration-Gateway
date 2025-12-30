@@ -1,0 +1,87 @@
+version: '3.8'
+
+services:
+  postgres:
+    image: postgres:15
+    container_name: integration-gateway-postgres
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-integration_gateway}
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-password123}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    networks:
+      - integration-gateway
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-integration_gateway}"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  redis:
+    image: redis:7-alpine
+    container_name: integration-gateway-redis
+    ports:
+      - "${REDIS_PORT:-6379}:6379"
+    volumes:
+      - redis_data:/data
+    networks:
+      - integration-gateway
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+    command: redis-server --appendonly yes ${REDIS_PASSWORD:+--requirepass $REDIS_PASSWORD}
+
+  integration-gateway:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: integration-gateway-api
+    environment:
+      - ASPNETCORE_ENVIRONMENT=${ASPNETCORE_ENVIRONMENT:-Development}
+      - ASPNETCORE_URLS=http://+:80
+      - ConnectionStrings__DefaultConnection=Host=postgres;Database=${POSTGRES_DB:-integration_gateway};Username=${POSTGRES_USER:-postgres};Password=${POSTGRES_PASSWORD:-password123}
+      - ConnectionStrings__Redis=redis:6379${REDIS_PASSWORD:+,password=$REDIS_PASSWORD}
+      - Authentication__Authority=${JWT_AUTHORITY:-https://dev-auth.integration-gateway.local}
+      - Authentication__Audience=${JWT_AUDIENCE:-integration-gateway-api}
+      - Logging__LogLevel__Default=${LOG_LEVEL:-Information}
+      - Providers__Payment__BaseUrl=${PAYMENT_PROVIDER_BASE_URL:-https://sandbox.payment-provider.com}
+      - Providers__Payment__SandboxUrl=${PAYMENT_PROVIDER_SANDBOX_URL:-https://sandbox.payment-provider.com}
+      - Providers__Payment__Authentication__ClientId=${PAYMENT_PROVIDER_CLIENT_ID:-dev-payment-client-id}
+      - Providers__Payment__Authentication__ClientSecret=${PAYMENT_PROVIDER_CLIENT_SECRET:-dev-payment-client-secret}
+      - RateLimit__RequestsPerMinute=${RATE_LIMIT_REQUESTS_PER_MINUTE:-100}
+      - RateLimit__RequestsPerHour=${RATE_LIMIT_REQUESTS_PER_HOUR:-1000}
+      - RateLimit__RequestsPerDay=${RATE_LIMIT_REQUESTS_PER_DAY:-10000}
+      - Features__SandboxModeEnabled=${SANDBOX_MODE_ENABLED:-true}
+      - Features__SwaggerEnabled=${SWAGGER_ENABLED:-true}
+    ports:
+      - "8080:80"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - integration-gateway
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:80/health || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+    restart: unless-stopped
+
+volumes:
+  postgres_data:
+    name: ${POSTGRES_VOLUME:-integration_gateway_postgres_data}
+  redis_data:
+    name: ${REDIS_VOLUME:-integration_gateway_redis_data}
+
+networks:
+  integration-gateway:
+    name: ${DOCKER_NETWORK:-integration-gateway-network}
+    driver: bridge
